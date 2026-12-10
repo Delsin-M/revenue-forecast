@@ -183,6 +183,23 @@ def target_totals(r, period, fy_start):
     return r["revenues"][:, fys == int(period.replace("FY", ""))].sum(axis=1)
 
 
+def cumulative_fiscal(r, fy_start):
+    """Year-to-date cumulative revenue by month, restarting each fiscal year.
+
+    Percentiles are taken across simulation runs of the cumulative path, so the last month
+    of each fiscal year is the true distribution of that year's total revenue.
+    """
+    months = r["months"].to_timestamp()
+    fys = np.array([fiscal_label(m, fy_start) for m in months])
+    cum = np.zeros_like(r["revenues"])
+    for fy in np.unique(fys):
+        idx = np.where(fys == fy)[0]
+        cum[:, idx] = np.cumsum(r["revenues"][:, idx], axis=1)
+    return pd.DataFrame({"Month": months, "Fiscal Year": fys, "Average": cum.mean(axis=0),
+                         "P10": np.percentile(cum, 10, axis=0), "P50": np.percentile(cum, 50, axis=0),
+                         "P90": np.percentile(cum, 90, axis=0)})
+
+
 def fiscal_summary(monthly, fy_start):
     x = monthly.copy()
     x["Fiscal Year"] = x["Month"].apply(lambda z: z.year + 1 if z.month >= fy_start and fy_start != 1 else z.year)
@@ -374,6 +391,13 @@ if "result" in st.session_state:
         show=monthly.copy(); show.Month=show.Month.dt.strftime("%Y-%m"); st.dataframe(show.style.format({c:"${:,.0f}" for c in show.columns if c!="Month"}),width="stretch",hide_index=True)
     with tabs[2]:
         fy=fiscal_summary(monthly,st.session_state.fy_start); st.dataframe(fy.style.format({c:"${:,.0f}" for c in fy.columns if c!="Fiscal Year"}),width="stretch",hide_index=True)
+        cum=cumulative_fiscal(r,run_settings["fy_start"]); st.subheader("Cumulative fiscal-year forecast")
+        fy_list=sorted(cum["Fiscal Year"].unique()); default_fy=int(tper.replace("FY","")) if tper.startswith("FY") and int(tper.replace("FY","")) in fy_list else fy_list[0]
+        sel=st.selectbox("Fiscal year",fy_list,index=fy_list.index(default_fy),format_func=lambda y:f"FY{y}"); cy=cum[cum["Fiscal Year"]==sel]
+        fig=go.Figure(); fig.add_trace(go.Scatter(x=cy.Month,y=cy.P90,line=dict(width=0),showlegend=False)); fig.add_trace(go.Scatter(x=cy.Month,y=cy.P10,fill="tonexty",fillcolor="rgba(14,165,233,.15)",line=dict(width=0),name="P10–P90")); fig.add_trace(go.Scatter(x=cy.Month,y=cy.P50,name="Median",line=dict(color="#0ea5e9",width=2,dash="dash"))); fig.add_trace(go.Scatter(x=cy.Month,y=cy.Average,name="Average",line=dict(color="#10b981",width=3)))
+        if tgt>0 and tper==f"FY{sel}": fig.add_hline(y=tgt,line_color="#ef4444",annotation_text="Target")
+        fig.update_layout(height=380,hovermode="x unified",yaxis_title="Cumulative revenue",legend_orientation="h",template="plotly_white"); st.plotly_chart(fig,width="stretch")
+        show=cy.drop(columns="Fiscal Year").copy(); show.Month=show.Month.dt.strftime("%Y-%m"); st.dataframe(show.style.format({c:"${:,.0f}" for c in show.columns if c!="Month"}),width="stretch",hide_index=True)
     with tabs[3]:
         agency=d.groupby("Funding Agency",as_index=False).agg(Booked=("Amount",lambda s:s[d.loc[s.index,"Status"].eq("Booked")].sum()),Expected=("Amount",lambda s:(s*d.loc[s.index,"Effective Probability"]).sum()))
         manager=d.groupby("Capture Manager",as_index=False).apply(lambda g:pd.Series({"Expected Revenue":(g.Amount*g["Effective Probability"]).sum(),"Pipeline Amount":g.Amount.sum()}),include_groups=False).reset_index(drop=True)
@@ -402,6 +426,8 @@ if "result" in st.session_state:
         csv=monthly.copy(); csv.Month=csv.Month.dt.strftime("%Y-%m"); settings=run_settings
         snapshot=d[COLUMNS].copy(); snapshot["Start Date"]=snapshot["Start Date"].dt.strftime("%Y-%m-%d"); snapshot["End Date"]=snapshot["End Date"].dt.strftime("%Y-%m-%d")
         archive={"forecast_name":st.session_state.forecast_name,"description":st.session_state.description,"settings":settings,"programs":json.loads(snapshot.to_json(orient="records"))}
+        cumcsv=cumulative_fiscal(r,run_settings["fy_start"]); cumcsv.Month=cumcsv.Month.dt.strftime("%Y-%m")
+        st.download_button("Download cumulative fiscal-year CSV",cumcsv.to_csv(index=False).encode(),"cumulative_fiscal_forecast.csv","text/csv",width="stretch")
         st.download_button("Download monthly forecast CSV",csv.to_csv(index=False).encode(),"monthly_revenue_forecast.csv","text/csv",width="stretch")
         st.download_button("Download portable scenario JSON",json.dumps(archive,indent=2).encode(),"forecast_scenario.json","application/json",width="stretch")
         st.download_button("Download executive PDF",pdf_report(st.session_state.forecast_name,st.session_state.description,d,r,st.session_state.fy_start),"revenue_forecast_executive_report.pdf","application/pdf",width="stretch")
