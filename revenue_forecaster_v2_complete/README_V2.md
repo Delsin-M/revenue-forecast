@@ -28,3 +28,10 @@ git push
 ## Important hosting note
 
 Streamlit Community Cloud local files can be ephemeral. Treat downloaded JSON scenarios as the durable portable save format. A managed database should be used for durable multi-user storage.
+
+## Targets, labor plans and staffing optimizer
+
+- **Target probability**: set a revenue target (whole forecast or one fiscal year) in the sidebar; results show the probability of reaching it plus a histogram and threshold table.
+- **Labor allocation**: expand "Labor allocation", upload an XLSX (sheets `Allocations`, `Pay Grades`, optionally `Candidates`, `Program Needs`) or an Allocations CSV, or edit in-app. Allocation columns: `Person, Program, Month (YYYY-MM), Hours, Pay Grade`. Download the XLSX template there. Results gain a "Labor & profit" tab (profit/margin distribution, P(profit>0), optional profit-target probability, per-program and per-person statistics).
+- **Staffing optimizer**: fill in candidates (experience, skills, direct allocation, pay grade) and program needs, pick the success-vs-profit weight, and click "Optimize allocation". The result can be applied as the labor plan.
+- Run tests with `pytest test_workforce.py`.

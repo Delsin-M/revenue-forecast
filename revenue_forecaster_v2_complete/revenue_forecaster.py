@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import workforce as wf
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter, landscape
 from reportlab.lib.styles import getSampleStyleSheet
@@ -16,7 +18,9 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 
 st.set_page_config(page_title="Revenue Forecasting Simulator V2", page_icon="📈", layout="wide")
 
-DB_PATH = Path("forecasts.db")
+# SQLite needs a filesystem with working file locks; network/mounted drives often lack them.
+DB_PATH = Path(os.environ.get("FORECAST_DB", Path.home() / ".revenue_forecaster" / "forecasts.db"))
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 STAGES = {
     "Booked": 1.00,
     "White Paper": 0.05,
@@ -42,7 +46,7 @@ DEFAULT["Use Stage Probability"] = DEFAULT["Use Stage Probability"].astype(bool)
 
 
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
     con.execute("""CREATE TABLE IF NOT EXISTS forecasts (
         name TEXT PRIMARY KEY, description TEXT, created_at TEXT, updated_at TEXT,
         programs_json TEXT NOT NULL, settings_json TEXT NOT NULL)""")
@@ -117,8 +121,10 @@ def normalized(df):
     return d.reset_index(drop=True)
 
 
-def allocations(d):
+def allocations(d, labor=None):
     first, last = d["Start Date"].dt.to_period("M").min(), d["End Date"].dt.to_period("M").max()
+    if labor is not None and len(labor):
+        first, last = min(first, labor["Month"].min().to_period("M")), max(last, labor["Month"].max().to_period("M"))
     months = pd.period_range(first, last, freq="M")
     matrix = np.zeros((len(d), len(months)))
     for i, r in d.iterrows():
@@ -127,8 +133,8 @@ def allocations(d):
     return months, matrix
 
 
-def simulate(d, runs, seed):
-    months, alloc = allocations(d)
+def simulate(d, runs, seed, labor=None):
+    months, alloc = allocations(d, labor)
     booked = d["Status"].eq("Booked").to_numpy()
     bids = np.where(d["Status"].eq("Bid").to_numpy())[0]
     rng = np.random.default_rng(int(seed))
@@ -137,6 +143,11 @@ def simulate(d, runs, seed):
         inclusion[:, bids] = rng.random((int(runs), len(bids))) < d.loc[bids, "Effective Probability"].to_numpy()
     revenues = inclusion.astype(float) @ alloc
     totals = revenues.sum(axis=1)
+    cost_totals = np.zeros(len(totals)); costs = None
+    if labor is not None and len(labor):
+        cmat, _ = wf.cost_matrix(labor, d, months)
+        costs = inclusion.astype(float) @ cmat
+        cost_totals = costs.sum(axis=1)
     if len(bids):
         keys = [row.tobytes() for row in np.packbits(inclusion[:, bids], axis=1)]
         counts = pd.Series(keys).value_counts()
@@ -157,7 +168,19 @@ def simulate(d, runs, seed):
     sensitivity["Revenue Swing"] = sensitivity["Amount"]
     sensitivity["Expected Revenue"] = sensitivity["Amount"] * sensitivity["Effective Probability"]
     sensitivity = sensitivity.sort_values("Revenue Swing", ascending=False)
-    return {"monthly": monthly, "totals": totals, "inclusion": inclusion, "mode_frequency": mode_count / int(runs), "modal_wins": modal_wins, "alloc": alloc, "months": months, "sensitivity": sensitivity}
+    return {"monthly": monthly, "totals": totals, "inclusion": inclusion, "mode_frequency": mode_count / int(runs), "modal_wins": modal_wins, "alloc": alloc, "months": months, "sensitivity": sensitivity, "revenues": revenues, "costs": costs, "cost_totals": cost_totals, "has_labor": costs is not None}
+
+
+def fiscal_label(month, fy_start):
+    return month.year + 1 if month.month >= fy_start and fy_start != 1 else month.year
+
+
+def target_totals(r, period, fy_start):
+    """Per-run revenue for the whole horizon or a single fiscal year."""
+    if period == "Entire forecast":
+        return r["totals"]
+    fys = np.array([fiscal_label(m, fy_start) for m in r["months"].to_timestamp()])
+    return r["revenues"][:, fys == int(period.replace("FY", ""))].sum(axis=1)
 
 
 def fiscal_summary(monthly, fy_start):
@@ -192,6 +215,53 @@ if "description" not in st.session_state: st.session_state.description = ""
 if "runs" not in st.session_state: st.session_state.runs = 10000
 if "seed" not in st.session_state: st.session_state.seed = 42
 if "fy_start" not in st.session_state: st.session_state.fy_start = 10
+for k, v in {"target": 0.0, "target_period": "Entire forecast", "profit_target": 0.0, "burden": 1.0,
+             "grades": wf.DEFAULT_GRADES.copy(), "labor": wf.DEFAULT_LABOR.copy(),
+             "candidates": wf.DEFAULT_CANDIDATES.copy(), "needs": wf.DEFAULT_NEEDS.copy(), "use_labor": False}.items():
+    if k not in st.session_state: st.session_state[k] = v
+
+
+def frame_json(df):
+    x = df.copy()
+    for c in x.columns:
+        if pd.api.types.is_datetime64_any_dtype(x[c]): x[c] = x[c].dt.strftime("%Y-%m")
+    return json.loads(x.to_json(orient="records"))
+
+
+def current_settings():
+    return {"runs": int(st.session_state.runs), "seed": int(st.session_state.seed), "fy_start": int(st.session_state.fy_start),
+            "target": float(st.session_state.target), "target_period": st.session_state.target_period,
+            "profit_target": float(st.session_state.profit_target), "burden": float(st.session_state.burden),
+            "use_labor": bool(st.session_state.use_labor), "labor": frame_json(st.session_state.labor),
+            "grades": frame_json(st.session_state.grades), "candidates": frame_json(st.session_state.candidates),
+            "needs": frame_json(st.session_state.needs)}
+
+
+def restore_settings(settings):
+    st.session_state.runs = int(settings.get("runs", 10000)); st.session_state.seed = int(settings.get("seed", 42)); st.session_state.fy_start = int(settings.get("fy_start", 10))
+    st.session_state.target = float(settings.get("target", 0.0)); st.session_state.target_period = settings.get("target_period", "Entire forecast")
+    st.session_state.profit_target = float(settings.get("profit_target", 0.0)); st.session_state.burden = float(settings.get("burden", 1.0))
+    st.session_state.use_labor = bool(settings.get("use_labor", False))
+    for key, cols, default in [("labor", wf.LABOR_COLUMNS, wf.DEFAULT_LABOR), ("grades", wf.GRADE_COLUMNS, wf.DEFAULT_GRADES),
+                               ("candidates", wf.CANDIDATE_COLUMNS, wf.DEFAULT_CANDIDATES), ("needs", wf.NEEDS_COLUMNS, wf.DEFAULT_NEEDS)]:
+        rows = settings.get(key)
+        st.session_state[key] = pd.DataFrame(rows, columns=cols) if rows else default.copy()
+
+
+def active_labor(d):
+    """Normalized labor plan, or None when labor modeling is off."""
+    if not st.session_state.use_labor: return None
+    grades = wf.normalize_grades(st.session_state.grades)
+    return wf.normalize_labor(st.session_state.labor, grades, d, st.session_state.burden)
+
+
+def fy_options(programs):
+    try:
+        p = programs.dropna(subset=["Start Date", "End Date"])
+        fys = sorted({fiscal_label(m, st.session_state.fy_start) for m in pd.period_range(pd.to_datetime(p["Start Date"]).min().to_period("M"), pd.to_datetime(p["End Date"]).max().to_period("M"), freq="M").to_timestamp()})
+        return ["Entire forecast"] + [f"FY{y}" for y in fys]
+    except Exception:
+        return ["Entire forecast"]
 
 with st.sidebar:
     st.header("Forecast library")
@@ -201,12 +271,18 @@ with st.sidebar:
     if c1.button("Load", width="stretch", disabled=not selected):
         desc, frame, settings = load_forecast(selected)
         st.session_state.programs = frame; st.session_state.forecast_name = selected; st.session_state.description = desc
-        st.session_state.runs = int(settings.get("runs",10000)); st.session_state.seed = int(settings.get("seed",42)); st.session_state.fy_start = int(settings.get("fy_start",10)); st.session_state.pop("result",None); st.rerun()
+        restore_settings(settings); st.session_state.pop("result",None); st.session_state.pop("opt",None); st.rerun()
     if c2.button("Delete", width="stretch", disabled=not selected): delete_forecast(selected); st.rerun()
     st.divider(); st.header("Simulation")
     st.session_state.runs = st.number_input("Monte Carlo runs", 100, 250000, st.session_state.runs, 1000)
     st.session_state.seed = st.number_input("Random seed", 0, value=st.session_state.seed, step=1)
     st.session_state.fy_start = st.selectbox("Fiscal year begins", list(range(1,13)), index=st.session_state.fy_start-1, format_func=lambda m: pd.Timestamp(2026,m,1).strftime("%B"))
+    st.divider(); st.header("Targets")
+    st.session_state.target = st.number_input("Revenue target ($, 0 = off)", 0.0, value=float(st.session_state.target), step=100000.0, format="%.0f")
+    opts = fy_options(st.session_state.programs)
+    st.session_state.target_period = st.selectbox("Target period", opts, index=opts.index(st.session_state.target_period) if st.session_state.target_period in opts else 0)
+    st.session_state.profit_target = st.number_input("Profit target ($, 0 = off)", value=float(st.session_state.profit_target), step=50000.0, format="%.0f", help="Used when a labor plan is enabled; compared against the whole forecast.")
+    st.divider()
     upload = st.file_uploader("Import CSV or XLSX", type=["csv","xlsx"])
     if upload:
         try:
@@ -236,26 +312,58 @@ edited = st.data_editor(st.session_state.programs, num_rows="dynamic", width="st
     }, key="program_editor")
 st.session_state.programs = edited
 
+with st.expander("Labor allocation (personnel × program × month)", expanded=st.session_state.use_labor):
+    st.session_state.use_labor = st.checkbox("Include labor plan in simulation (profit, margin, utilization)", value=st.session_state.use_labor)
+    st.caption("Each row: a person's hours on a program in a month at a pay grade. Labor cost on bid programs is incurred only in runs where that bid is won.")
+    lc1, lc2 = st.columns([2, 1])
+    labor_up = lc1.file_uploader("Import labor plan (XLSX with sheets Allocations / Pay Grades, or Allocations CSV)", type=["csv", "xlsx"], key="labor_upload")
+    lc2.download_button("Download XLSX template", wf.template_xlsx(), "labor_template.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
+    if labor_up and st.session_state.get("labor_loaded") != (labor_up.name, labor_up.size):
+        try:
+            lab, gr, cand, needs = wf.read_labor_file(labor_up.name, labor_up.getvalue())
+            wf._require(lab, wf.LABOR_COLUMNS, "Allocation sheet")
+            st.session_state.labor = lab[wf.LABOR_COLUMNS].assign(Month=lambda x: pd.to_datetime(x["Month"], errors="coerce").dt.strftime("%Y-%m"))
+            if gr is not None: st.session_state.grades = gr[wf.GRADE_COLUMNS]
+            if cand is not None: st.session_state.candidates = cand
+            if needs is not None: st.session_state.needs = needs
+            st.session_state.labor_loaded = (labor_up.name, labor_up.size); st.session_state.use_labor = True; st.session_state.pop("result", None); st.rerun()
+        except Exception as e: st.error(f"Labor import failed: {e}")
+    st.session_state.burden = st.number_input("Cost burden multiplier (fringe/overhead on hourly rate)", 0.5, 5.0, float(st.session_state.burden), 0.05)
+    st.markdown("**Pay grades**")
+    st.session_state.grades = st.data_editor(st.session_state.grades, num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={"Hourly Rate": st.column_config.NumberColumn(min_value=0.0, format="$%.2f")}, key="grade_editor")
+    st.markdown("**Allocations**")
+    st.session_state.labor = st.data_editor(st.session_state.labor, num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={"Hours": st.column_config.NumberColumn(min_value=0.0), "Month": st.column_config.TextColumn(help="YYYY-MM")}, key="labor_editor")
+
 b1,b2,b3 = st.columns([1,1,2])
 if b1.button("Save forecast", type="secondary", width="stretch"):
     try:
-        d = normalized(edited); settings={"runs":int(st.session_state.runs),"seed":int(st.session_state.seed),"fy_start":int(st.session_state.fy_start)}
-        save_forecast(st.session_state.forecast_name.strip(), st.session_state.description, d[COLUMNS], settings); st.success("Forecast saved to this app instance.")
+        d = normalized(edited)
+        save_forecast(st.session_state.forecast_name.strip(), st.session_state.description, d[COLUMNS], current_settings()); st.success("Forecast saved to this app instance.")
     except Exception as e: st.error(str(e))
 if b2.button("Run simulation", type="primary", width="stretch"):
     try:
-        d=normalized(edited); st.session_state.result=(d,simulate(d,st.session_state.runs,st.session_state.seed)); st.rerun()
+        d=normalized(edited); st.session_state.result=(d,simulate(d,st.session_state.runs,st.session_state.seed,active_labor(d)),active_labor(d),current_settings()); st.rerun()
     except Exception as e: st.error(str(e))
 
 if "result" in st.session_state:
-    d,r = st.session_state.result; totals=r["totals"]; monthly=r["monthly"]
+    d,r,labor,run_settings = st.session_state.result; totals=r["totals"]; monthly=r["monthly"]
+    tgt=run_settings["target"]; tper=run_settings["target_period"]
     m1,m2,m3,m4,m5=st.columns(5)
     m1.metric("Booked",f"${d.loc[d.Status.eq('Booked'),'Amount'].sum():,.0f}")
     m2.metric("Average total",f"${totals.mean():,.0f}")
     m3.metric("Median",f"${np.percentile(totals,50):,.0f}")
     m4.metric("P10",f"${np.percentile(totals,10):,.0f}")
     m5.metric("P90",f"${np.percentile(totals,90):,.0f}")
-    tabs=st.tabs(["Executive dashboard","Monthly forecast","Fiscal years","Agencies & managers","Sensitivity","Scenario detail","Exports"])
+    if tgt > 0:
+        tt = target_totals(r, tper, run_settings["fy_start"]); pt = wf.probability_at_least(tt, tgt)
+        t1,t2,t3 = st.columns(3)
+        t1.metric(f"Probability of reaching ${tgt:,.0f} ({tper})", f"{pt:.1%}")
+        t2.metric(f"Expected revenue ({tper})", f"${tt.mean():,.0f}", f"{tt.mean()-tgt:+,.0f} vs target")
+        t3.metric("Target as percentile of outcomes", f"P{(tt < tgt).mean()*100:.0f}")
+    tabs=st.tabs(["Executive dashboard","Target probability","Labor & profit","Monthly forecast","Fiscal years","Agencies & managers","Sensitivity","Scenario detail","Exports"])
+    tabs=[tabs[0],tabs[3],tabs[4],tabs[5],tabs[6],tabs[7],tabs[8],tabs[1],tabs[2]]
     with tabs[0]:
         left,right=st.columns([2,1])
         with left:
@@ -273,13 +381,68 @@ if "result" in st.session_state:
     with tabs[4]: st.dataframe(r["sensitivity"].style.format({"Amount":"${:,.0f}","Effective Probability":"{:.0%}","Revenue Swing":"${:,.0f}","Expected Revenue":"${:,.0f}"}),width="stretch",hide_index=True)
     with tabs[5]:
         st.write(f"Exact modal bid combination occurred in **{r['mode_frequency']:.1%}** of runs."); st.write("**Booked:** "+", ".join(d.loc[d.Status.eq("Booked"),"Program"])); st.write("**Bid wins:** "+(", ".join(r["modal_wins"]) if r["modal_wins"] else "None")); st.dataframe(d[["Program","Status","Opportunity Stage","Effective Probability","Funding Agency","Amount"]].style.format({"Effective Probability":"{:.0%}","Amount":"${:,.0f}"}),width="stretch",hide_index=True)
+    with tabs[7]:
+        if tgt <= 0: st.info("Set a revenue target in the sidebar and re-run to see the probability of hitting it.")
+        else:
+            fig=go.Figure(go.Histogram(x=tt,nbinsx=60,marker_color="#0ea5e9",name="Simulated outcomes")); fig.add_vline(x=tgt,line_color="#ef4444",line_width=3,annotation_text="Target"); fig.update_layout(height=380,template="plotly_white",xaxis_title=f"Revenue ({tper})",yaxis_title="Runs"); st.plotly_chart(fig,width="stretch")
+            levels=sorted({0.5,0.75,0.9,1.0,1.1,1.25,1.5}); st.dataframe(pd.DataFrame({"Target":[tgt*x for x in levels],"% of target":levels,"Probability of reaching":[wf.probability_at_least(tt,tgt*x) for x in levels]}).style.format({"Target":"${:,.0f}","% of target":"{:.0%}","Probability of reaching":"{:.1%}"}),width="stretch",hide_index=True)
+            st.caption("Probability reflects award uncertainty only (delay and funding changes are not modeled).")
+    with tabs[8]:
+        if labor is None: st.info("Enable and fill in the labor allocation section above, then re-run the simulation.")
+        else:
+            ps=wf.profit_summary(totals,r["cost_totals"]); p1,p2,p3,p4,p5=st.columns(5)
+            p1.metric("Expected labor cost",f"${ps['Expected Labor Cost']:,.0f}"); p2.metric("Expected profit",f"${ps['Expected Profit']:,.0f}"); p3.metric("Expected margin",f"{ps['Expected Margin']:.1%}"); p4.metric("P(profit > 0)",f"{ps['P(Profit > 0)']:.1%}"); p5.metric("Profit P10 / P90",f"${ps['Profit P10']:,.0f} / ${ps['Profit P90']:,.0f}")
+            if run_settings["profit_target"]: st.metric(f"Probability of reaching profit target ${run_settings['profit_target']:,.0f}",f"{wf.probability_at_least(ps['profit'],run_settings['profit_target']):.1%}")
+            mp=pd.DataFrame({"Month":monthly.Month,"Expected Revenue":r["revenues"].mean(axis=0),"Expected Labor Cost":r["costs"].mean(axis=0)}); mp["Expected Profit"]=mp["Expected Revenue"]-mp["Expected Labor Cost"]
+            fig=go.Figure(data=[go.Bar(x=mp.Month,y=mp[c],name=c) for c in ["Expected Revenue","Expected Labor Cost"]]); fig.add_trace(go.Scatter(x=mp.Month,y=mp["Expected Profit"],name="Expected Profit",line=dict(color="#10b981",width=3))); fig.update_layout(height=380,barmode="group",template="plotly_white"); st.plotly_chart(fig,width="stretch")
+            st.subheader("Programs"); st.dataframe(wf.program_financials(d,labor,d["Effective Probability"]).style.format({"Amount":"${:,.0f}","P(win)":"{:.0%}","Hours":"{:,.0f}","Labor Cost":"${:,.0f}","Profit If Won":"${:,.0f}","Margin If Won":"{:.1%}","Expected Profit":"${:,.0f}"}),width="stretch",hide_index=True)
+            st.subheader("Personnel (hours assume all programs are won)"); st.dataframe(wf.person_summary(labor).style.format({"Total Hours":"{:,.0f}","Labor Cost":"${:,.0f}","Peak Month Hours":"{:,.0f}","Avg Utilization":"{:.0%}"}),width="stretch",hide_index=True)
+            st.subheader("Labor cost by pay grade"); st.dataframe(labor.groupby("Pay Grade",as_index=False)[["Hours","Labor Cost"]].sum().style.format({"Hours":"{:,.0f}","Labor Cost":"${:,.0f}"}),width="stretch",hide_index=True)
     with tabs[6]:
-        csv=monthly.copy(); csv.Month=csv.Month.dt.strftime("%Y-%m"); settings={"runs":int(st.session_state.runs),"seed":int(st.session_state.seed),"fy_start":int(st.session_state.fy_start)}
+        csv=monthly.copy(); csv.Month=csv.Month.dt.strftime("%Y-%m"); settings=run_settings
         snapshot=d[COLUMNS].copy(); snapshot["Start Date"]=snapshot["Start Date"].dt.strftime("%Y-%m-%d"); snapshot["End Date"]=snapshot["End Date"].dt.strftime("%Y-%m-%d")
         archive={"forecast_name":st.session_state.forecast_name,"description":st.session_state.description,"settings":settings,"programs":json.loads(snapshot.to_json(orient="records"))}
         st.download_button("Download monthly forecast CSV",csv.to_csv(index=False).encode(),"monthly_revenue_forecast.csv","text/csv",width="stretch")
         st.download_button("Download portable scenario JSON",json.dumps(archive,indent=2).encode(),"forecast_scenario.json","application/json",width="stretch")
         st.download_button("Download executive PDF",pdf_report(st.session_state.forecast_name,st.session_state.description,d,r,st.session_state.fy_start),"revenue_forecast_executive_report.pdf","application/pdf",width="stretch")
 
+st.divider()
+st.header("Staffing optimizer")
+with st.expander("Optimize resource allocation across candidate personnel", expanded=False):
+    st.caption("Candidates: Person, Pay Grade, Experience Years, Skills (semicolon-separated), Direct Allocation (0–1 share of available hours that can be charged direct), Available Hours (per month, default 160). Program needs: hours per month, required skills, minimum experience years; blank needs default to a share of revenue.")
+    st.markdown("**Candidate personnel**")
+    st.session_state.candidates = st.data_editor(st.session_state.candidates, num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={"Direct Allocation": st.column_config.NumberColumn(min_value=0.0, max_value=1.0, step=.05), "Experience Years": st.column_config.NumberColumn(min_value=0.0), "Available Hours": st.column_config.NumberColumn(min_value=0.0)}, key="cand_editor")
+    st.markdown("**Program needs (optional)**")
+    st.session_state.needs = st.data_editor(st.session_state.needs, num_rows="dynamic", hide_index=True, width="stretch", key="needs_editor")
+    o1, o2, o3 = st.columns(3)
+    w_success = o1.slider("Weight on project success (staffing coverage & fit)", 0.0, 2.0, 0.5, 0.1, help="0 = pure profit maximization; higher values staff programs more fully with better-fit people.")
+    min_margin = o2.slider("Minimum program margin", 0.0, 0.9, 0.10, 0.01)
+    labor_share = o3.slider("Default labor share of revenue (if hours not given)", 0.1, 0.95, 0.65, 0.05)
+    if st.button("Optimize allocation", type="primary"):
+        try:
+            d = normalized(edited)
+            grades = wf.normalize_grades(st.session_state.grades)
+            lab, cov = wf.optimize_allocation(d, st.session_state.candidates, grades, st.session_state.needs, st.session_state.burden, w_success, min_margin, labor_share)
+            st.session_state.opt = (d, lab, cov)
+        except Exception as e: st.error(str(e))
+    if "opt" in st.session_state:
+        d_o, lab_o, cov_o = st.session_state.opt
+        if lab_o.empty: st.warning("No profitable staffing found under these constraints. Try lowering the minimum margin or raising the success weight.")
+        else:
+            nl = wf.normalize_labor(lab_o, wf.normalize_grades(st.session_state.grades), d_o, st.session_state.burden)
+            pf = wf.program_financials(d_o, nl, d_o["Effective Probability"])
+            q1, q2, q3 = st.columns(3)
+            q1.metric("Total labor cost (if all won)", f"${nl['Labor Cost'].sum():,.0f}")
+            q2.metric("Expected profit", f"${pf['Expected Profit'].sum():,.0f}")
+            q3.metric("Avg coverage (revenue-weighted)", f"{np.average(cov_o['Coverage'], weights=d_o['Amount'].clip(lower=1e-9)):.0%}")
+            st.dataframe(cov_o.style.format({"Hours Needed / Month": "{:,.0f}", "Hours Staffed / Month": "{:,.0f}", "Coverage": "{:.0%}", "Staffing Cost": "${:,.0f}"}), width="stretch", hide_index=True)
+            st.dataframe(wf.person_summary(nl).style.format({"Total Hours": "{:,.0f}", "Labor Cost": "${:,.0f}", "Peak Month Hours": "{:,.0f}", "Avg Utilization": "{:.0%}"}), width="stretch", hide_index=True)
+            out = lab_o.assign(Month=lab_o["Month"].dt.strftime("%Y-%m"))
+            oc1, oc2 = st.columns(2)
+            oc1.download_button("Download optimized allocation CSV", out.to_csv(index=False).encode(), "optimized_allocation.csv", "text/csv", width="stretch")
+            if oc2.button("Use as labor plan", width="stretch"):
+                st.session_state.labor = out; st.session_state.use_labor = True; st.session_state.pop("result", None); st.rerun()
+
 with st.expander("V2 assumptions"):
-    st.markdown("""- Booked programs occur in every run. Each bid is sampled independently.\n- Checked stage probabilities override manually entered P(win).\n- Revenue is spread evenly across inclusive calendar months.\n- SQLite saves are local to the running app instance. On ephemeral hosting, use the portable JSON/CSV downloads for durable retention.\n- P10/P50/P90 reflect award uncertainty only. Delay, funding reduction, and correlated-award modeling are reserved for V3.""")
+    st.markdown("""- Booked programs occur in every run. Each bid is sampled independently.\n- Checked stage probabilities override manually entered P(win).\n- Revenue is spread evenly across inclusive calendar months.\n- SQLite saves are local to the running app instance. On ephemeral hosting, use the portable JSON/CSV downloads for durable retention.\n- P10/P50/P90 reflect award uncertainty only. Delay, funding reduction, and correlated-award modeling are reserved for V3.\n- Labor cost for a bid program is incurred only in runs where it is won; profit = revenue − labor cost (no other costs).\n- The optimizer is a linear program: constant monthly hours per person per program, capacity = available hours × direct allocation across concurrently active programs, revenue assumed proportional to quality-weighted staffing coverage.""")
