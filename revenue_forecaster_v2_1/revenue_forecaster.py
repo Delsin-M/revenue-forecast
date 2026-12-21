@@ -387,7 +387,8 @@ with st.sidebar:
     st.session_state.profit_target = st.number_input("Profit target ($, 0 = off)", value=float(st.session_state.profit_target), step=50000.0, format="%.0f", help="Used when a labor plan is enabled; compared against the whole forecast.")
     st.divider()
     upload = st.file_uploader("Import CSV or XLSX", type=["csv","xlsx"])
-    if upload:
+    if not upload: st.session_state.pop("programs_loaded", None)
+    elif st.session_state.get("programs_loaded") != (upload.name, upload.size):
         try:
             frame = pd.read_excel(upload, engine="openpyxl") if upload.name.lower().endswith("xlsx") else pd.read_csv(upload)
             frame["Start Date"] = pd.to_datetime(frame["Start Date"]); frame["End Date"] = pd.to_datetime(frame["End Date"])
@@ -396,7 +397,7 @@ with st.sidebar:
                     if col == "Use Stage Probability": frame[col] = True
                     elif col == "Opportunity Stage": frame[col] = "Proposal Submitted"
                     else: frame[col] = ""
-            st.session_state.programs = frame[COLUMNS]; st.session_state.pop("result",None); st.success("Imported. Review inputs, then run simulation.")
+            st.session_state.programs = frame[COLUMNS]; st.session_state.programs_loaded = (upload.name, upload.size); st.session_state.pop("result",None); st.success("Imported. Review inputs, then run simulation.")
         except Exception as e: st.error(f"Import failed: {e}")
 
 st.session_state.forecast_name = st.text_input("Forecast name", value=st.session_state.forecast_name)
