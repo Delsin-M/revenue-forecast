@@ -486,6 +486,13 @@ if "result" in st.session_state:
         with right:
             st.subheader("Executive highlights"); st.write(f"**Most likely scenario frequency:** {r['mode_frequency']:.1%}"); st.write("**Most likely bid wins:** " + (", ".join(r["modal_wins"]) if r["modal_wins"] else "None")); top=r["sensitivity"].head(3); st.write("**Largest opportunity swings:**"); [st.write(f"• {x.Program}: ${x['Revenue Swing']:,.0f}") for _,x in top.iterrows()]
     with tabs[1]:
+        months_lbl=monthly.Month.dt.strftime("%Y-%m"); rev_m=r["revenues"].mean(axis=0)
+        fig=go.Figure(go.Bar(x=months_lbl,y=rev_m,name="Revenue",marker_color="#0ea5e9"))
+        if r["has_labor"]:
+            lab_m=r["costs"].mean(axis=0)
+            fig.add_trace(go.Bar(x=months_lbl,y=lab_m,name="Labor",marker_color="#f59e0b")); fig.add_trace(go.Bar(x=months_lbl,y=rev_m-lab_m,name="Profit",marker_color="#10b981"))
+        else: st.caption("Enable the labor plan and re-run the simulation to add labor and profit bars.")
+        fig.update_layout(height=400,barmode="group",template="plotly_white",hovermode="x unified",yaxis_title="Expected $ per month",xaxis=dict(type="category"),legend_orientation="h"); st.plotly_chart(fig,width="stretch")
         show=monthly.copy(); show.Month=show.Month.dt.strftime("%Y-%m"); st.dataframe(show.style.format({c:"${:,.0f}" for c in show.columns if c!="Month"}),width="stretch",hide_index=True)
     with tabs[2]:
         fy=fiscal_summary(monthly,st.session_state.fy_start); st.dataframe(fy.style.format({c:"${:,.0f}" for c in fy.columns if c!="Fiscal Year"}),width="stretch",hide_index=True)
