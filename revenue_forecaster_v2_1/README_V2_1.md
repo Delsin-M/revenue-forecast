@@ -36,3 +36,12 @@ Streamlit Community Cloud local files can be ephemeral. Treat downloaded JSON sc
   - Results gain a "Labor & profit" tab (profit/margin distribution, P(profit>0), optional profit-target probability, per-program and per-person statistics).
 - **Staffing optimizer**: fill in candidates (experience, skills, direct allocation, pay grade) and program needs, pick the success-vs-profit weight, and click "Optimize allocation". The result can be applied as the labor plan.
 - Run tests with `pytest test_workforce.py`.
+
+## Sample files
+
+`samples/` has files you can import to try the app:
+
+- `sample_program_capture.csv`: five programs (two booked, three bids). Import it in the sidebar's program import.
+- `sample_labor_allocation.xlsx`: one worksheet per month (`2026-01` to `2026-08`) plus `Pay Grades`, `Candidates` and `Program Needs`. Import it in the Labor allocation section. Omar Haddad is deliberately over capacity in May (180 h of 160 h) to show the overallocation warning.
+
+Import the programs first: labor program names must match the program names exactly.

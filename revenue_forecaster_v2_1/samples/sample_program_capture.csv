@@ -1,0 +1,6 @@
+Program,Status,Opportunity Stage,Amount,Start Date,End Date,Win Probability,Use Stage Probability,Funding Agency,Capture Manager,Prime/Sub,Prime Organization
+Photonic Sensing Phase II,Booked,Booked,1450000,2026-01-01,2026-12-31,1.0,True,DARPA,Dana Whitfield,Prime,
+Lidar Calibration Support,Booked,Booked,420000,2026-01-01,2026-09-30,1.0,True,Army,Tomas Reyes,Sub,Halcyon Defense
+Quantum Link Prototype,Bid,Proposal Submitted,980000,2026-03-01,2027-02-28,0.3,True,AFRL,Priya Raman,Sub,Meridian Systems
+Adaptive Optics Testbed,Bid,Competitive Range,760000,2026-05-01,2027-04-30,0.55,True,ONR,Dana Whitfield,Prime,
+Spectral Imaging Follow-On,Bid,Final Negotiation,1100000,2026-07-01,2027-06-30,0.85,True,NRL,Tomas Reyes,Prime,
