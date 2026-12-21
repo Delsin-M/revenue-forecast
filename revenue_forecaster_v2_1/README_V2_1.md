@@ -1,0 +1,38 @@
+# Revenue Forecasting Simulator V2.1
+
+V2.1 is V2 with a month-based labor allocation editor. The simulation, optimizer, and everything else are unchanged. `revenue_forecaster_v2_complete/` is left as-is.
+
+## Deploy to Streamlit Community Cloud
+
+Copy `revenue_forecaster.py`, `workforce.py` and `requirements.txt` from this folder to the repository root (or point Streamlit Cloud at this folder), then commit and push to the branch Streamlit Cloud uses.
+
+## V2 features
+
+- SQLite save/load/delete forecast library
+- Portable scenario JSON export
+- Stage-based win probabilities with manual override
+- Capture manager, prime/sub, and prime organization inputs
+- Monte Carlo monthly and fiscal-year forecasts
+- Executive summary, agency and manager views
+- Opportunity sensitivity ranking
+- CSV and executive PDF export
+
+## Important hosting note
+
+Streamlit Community Cloud local files can be ephemeral. Treat downloaded JSON scenarios as the durable portable save format. A managed database should be used for durable multi-user storage.
+
+## Targets, labor plans and staffing optimizer
+
+- **Target probability**: set a revenue target (whole forecast or one fiscal year) in the sidebar; results show the probability of reaching it plus a histogram and threshold table.
+- **Labor allocation (monthly)**: expand "Labor allocation" and choose a **Year** (2026-2029, plus any year already in the plan), **Month**, and optionally a **Program** (default *All Programs*). The table shows only that selection: `Person, Program, Hours, Pay Grade`.
+  - Edit hours, add or remove rows, and reassign people to other programs. Edits are kept for every month as you navigate; the Monte Carlo simulation always uses the full all-months plan, regardless of the month on screen.
+  - **Copy from previous month** copies the selected month (or program) from the month before; tick *Overwrite existing* to replace rows already there.
+  - **Save changes** drops incomplete rows and validates every month (unknown programs or pay grades are reported).
+  - The **staffing summary** above the table covers all programs in the month: allocated hours, labor cost (with burden), capacity, utilization, and overallocated people. Capacity is each allocated person's `Available Hours` from the Candidates table (160 if not listed); anyone over it is highlighted.
+- **Import / export**
+  - CSV: one file, all months, columns `Person, Program, Month (YYYY-MM), Hours, Pay Grade`.
+  - XLSX: one worksheet per month named `2026-01` (or `Jan 2026` / `January 2026`) with columns `Person, Program, Hours, Pay Grade`; optional `Pay Grades`, `Candidates`, `Program Needs` sheets. V2 workbooks with a single all-months `Allocations` sheet still import.
+  - The XLSX template contains monthly sheets plus Pay Grades, Candidates and Program Needs. "Export monthly worksheets" downloads the current plan, one sheet per month.
+  - Results gain a "Labor & profit" tab (profit/margin distribution, P(profit>0), optional profit-target probability, per-program and per-person statistics).
+- **Staffing optimizer**: fill in candidates (experience, skills, direct allocation, pay grade) and program needs, pick the success-vs-profit weight, and click "Optimize allocation". The result can be applied as the labor plan.
+- Run tests with `pytest test_workforce.py`.
