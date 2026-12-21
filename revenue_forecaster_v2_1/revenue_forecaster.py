@@ -230,6 +230,7 @@ ALL_PROGRAMS = "All Programs"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MONTH_NAMES = [pd.Timestamp(2026, m, 1).strftime("%B") for m in range(1, 13)]
 if "programs" not in st.session_state: st.session_state.programs = DEFAULT.copy()
+if "programs_base" not in st.session_state: st.session_state.programs_base = st.session_state.programs.copy(); st.session_state.programs_ver = 0
 if "forecast_name" not in st.session_state: st.session_state.forecast_name = "Baseline Forecast"
 if "description" not in st.session_state: st.session_state.description = ""
 if "runs" not in st.session_state: st.session_state.runs = 10000
@@ -275,6 +276,14 @@ def active_labor(d):
     if not st.session_state.use_labor: return None
     grades = wf.normalize_grades(st.session_state.grades)
     return wf.normalize_labor(st.session_state.labor, grades, d, st.session_state.burden)
+
+
+def set_programs(frame):
+    """Replace the program table from outside the editor. The editor's input stays fixed between replacements,
+    because feeding its own output back in makes Streamlit replay pending edits on top of them."""
+    st.session_state.programs = frame
+    st.session_state.programs_base = frame.copy()
+    st.session_state.programs_ver += 1
 
 
 def set_labor_plan(labor):
@@ -373,7 +382,7 @@ with st.sidebar:
     c1,c2 = st.columns(2)
     if c1.button("Load", width="stretch", disabled=not selected):
         desc, frame, settings = load_forecast(selected)
-        st.session_state.programs = frame; st.session_state.forecast_name = selected; st.session_state.description = desc
+        set_programs(frame); st.session_state.forecast_name = selected; st.session_state.description = desc
         restore_settings(settings); st.session_state.pop("result",None); st.session_state.pop("opt",None); st.rerun()
     if c2.button("Delete", width="stretch", disabled=not selected): delete_forecast(selected); st.rerun()
     st.divider(); st.header("Simulation")
@@ -397,13 +406,13 @@ with st.sidebar:
                     if col == "Use Stage Probability": frame[col] = True
                     elif col == "Opportunity Stage": frame[col] = "Proposal Submitted"
                     else: frame[col] = ""
-            st.session_state.programs = frame[COLUMNS]; st.session_state.programs_loaded = (upload.name, upload.size); st.session_state.pop("result",None); st.success("Imported. Review inputs, then run simulation.")
+            set_programs(frame[COLUMNS]); st.session_state.programs_loaded = (upload.name, upload.size); st.session_state.pop("result",None); st.success("Imported. Review inputs, then run simulation.")
         except Exception as e: st.error(f"Import failed: {e}")
 
 st.session_state.forecast_name = st.text_input("Forecast name", value=st.session_state.forecast_name)
 st.session_state.description = st.text_area("Description / assumptions", value=st.session_state.description, height=80)
 
-edited = st.data_editor(st.session_state.programs, num_rows="dynamic", width="stretch", hide_index=True,
+edited = st.data_editor(st.session_state.programs_base, num_rows="dynamic", width="stretch", hide_index=True,
     column_config={
         "Status": st.column_config.SelectboxColumn(options=["Booked","Bid"], required=True),
         "Opportunity Stage": st.column_config.SelectboxColumn(options=list(STAGES), required=True),
@@ -413,7 +422,7 @@ edited = st.data_editor(st.session_state.programs, num_rows="dynamic", width="st
         "Win Probability": st.column_config.NumberColumn(min_value=0.0, max_value=1.0, step=.01, format="%.2f"),
         "Use Stage Probability": st.column_config.CheckboxColumn(help="When checked, the opportunity stage determines P(win)."),
         "Prime/Sub": st.column_config.SelectboxColumn(options=["Prime","Sub"]),
-    }, key="program_editor")
+    }, key=f"program_editor_{st.session_state.programs_ver}")
 st.session_state.programs = edited
 
 with st.expander("Labor allocation (personnel × program × month)", expanded=st.session_state.use_labor):
