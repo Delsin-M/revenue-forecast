@@ -1,10 +1,18 @@
 # Revenue Forecasting Simulator V2.1
 
-V2.1 is V2 with a month-based labor allocation editor. The simulation, optimizer, and everything else are unchanged. `revenue_forecaster_v2_complete/` is left as-is.
+This repository's root is the current app (V2.1: V2 plus a month-based labor allocation editor).
+
+```bash
+pip install -r requirements.txt
+streamlit run revenue_forecaster.py
+pytest test_workforce.py
+```
+
+Older versions are kept for reference in `archive/` (`previous_root/` is the original root app and legacy script; `v2_complete/` is V2). They are not maintained. The commit tagged `before-collapse` has the previous multi-folder layout.
 
 ## Deploy to Streamlit Community Cloud
 
-Copy `revenue_forecaster.py`, `workforce.py` and `requirements.txt` from this folder to the repository root (or point Streamlit Cloud at this folder), then commit and push to the branch Streamlit Cloud uses.
+Set the main file to `revenue_forecaster.py` at the repository root, then push to the branch Streamlit Cloud uses. `startup.sh` and the devcontainer already run that file.
 
 ## V2 features
 
